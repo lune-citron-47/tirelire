@@ -97,12 +97,35 @@ export const monthlyCost = (subs) =>
 export const chargesOf = (data) => data.subs.filter((s) => !s.income);
 export const incomesOf = (data) => data.subs.filter((s) => s.income);
 
+/** Montant habituel saisi, sinon dernier montant validé. 0 : pas encore connu. */
+export const usualAmount = (data, s) => s.amount || data.transactions.filter((t) => t.sub === s.id).sort(newestFirst)[0]?.amount || 0;
+const withUsual = (data, subs) => subs.map((s) => ({ ...s, amount: usualAmount(data, s) }));
+/** Moyenne par mois, avec les montants connus. */
+const monthlyOf = (data, subs) => monthlyCost(withUsual(data, subs));
+export const missingAmounts = (data, subs) => subs.filter((s) => !usualAmount(data, s)).length;
+
+/** Un récurrent attend un mois, jamais un jour précis : la vraie date est donnée à la validation. */
+export function dropDays(data) {
+  const first = (iso) => `${monthOf(iso)}-01`;
+  for (const s of data.subs) { s.next = first(s.next); s.day = 1; }
+  for (const t of data.transactions) if (t.due) t.due = first(t.due);
+}
+
+/** Repart au propre : récurrents remis en attente, sans montant. Les lignes « A, B et C » sont séparées. */
+export function clearRecurring(data, newId) {
+  for (const t of data.transactions.filter((x) => x.sub).sort(newestFirst)) removeMove(data, t);
+  data.subs = data.subs.flatMap((s) => {
+    const names = s.name.includes(' et ') ? s.name.split(/, | et /).map((n) => n.trim()).filter(Boolean) : [s.name];
+    return names.map((n, i) => ({ ...s, id: i ? newId() : s.id, name: n[0].toUpperCase() + n.slice(1), amount: 0 }));
+  });
+}
+
 /** Les charges autour d'aujourd'hui. Une charge prévue reste « à payer » tant qu'elle n'est pas validée. */
 export function chargesSummary(data, today) {
   const ym = monthOf(today);
   const sorted = chargesOf(data).sort((a, b) => a.next.localeCompare(b.next));
   const due = sorted.filter((s) => monthOf(s.next) <= ym);
-  return { due, later: sorted.filter((s) => monthOf(s.next) > ym), toPay: sum(due), paid: sum(paidCharges(data, ym)) };
+  return { due, later: sorted.filter((s) => monthOf(s.next) > ym), toPay: sum(withUsual(data, due)), unknown: missingAmounts(data, due), paid: sum(paidCharges(data, ym)) };
 }
 
 /** Valide une échéance (montant et date réels), puis passe à la suivante. */
@@ -136,18 +159,18 @@ export function splitIncome(data, today) {
       .sort(newestFirst)[0];
     return total + (last ? last.amount : 0);
   }, 0);
-  const charges = monthlyCost(chargesOf(data)), daily = data.daily || 0;
+  const charges = monthlyOf(data, chargesOf(data)), daily = data.daily || 0;
   return { received, charges, daily, left: received - charges - daily };
 }
 
 /**
  * Un mois habituel, pour aider à choisir un budget. C'est une estimation : elle ne dit pas que l'argent est arrivé.
- * suggested : ce qui reste après les charges, à la dizaine d'euros inférieure (null s'il manque la paie ou les charges).
+ * suggested : ce qui reste après les charges, à la dizaine d'euros inférieure (null s'il manque la paie, les charges ou un montant).
  */
 export function usualMonth(data) {
   const incomes = incomesOf(data), charges = chargesOf(data);
-  if (!incomes.length || !charges.length) return { suggested: null, room: null };
-  const room = monthlyCost(incomes) - monthlyCost(charges);
+  if (!incomes.length || !charges.length || missingAmounts(data, data.subs)) return { suggested: null, room: null };
+  const room = monthlyOf(data, incomes) - monthlyOf(data, charges);
   return { room, suggested: room >= 1000 ? Math.floor(room / 1000) * 1000 : null };
 }
 

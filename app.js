@@ -70,9 +70,26 @@ function lockNow() {
 
 function enter(opened) {
   lock = opened.lock; data = opened.data; data.accounts ||= [];
+  L.dropDays(data);
+  if (!data.subs.length) data.byHand = true;
   tab = 'home'; showAll = false; month = L.monthOf(today()); lastTouch = Date.now();
   navigator.storage?.persist?.().catch(() => {});
   render();
+  if (!data.byHand) offerClean();
+}
+
+/** Une seule fois, pour des données d'avant la validation à la main. */
+function offerClean() {
+  const done = (clean) => () => {
+    data.byHand = true;
+    if (clean) { L.clearRecurring(data, newId); tab = 'subs'; }
+    dlg.close(); commit(clean ? 'Tout est en attente' : 'Rien de changé');
+  };
+  const dlg = sheet('Repartir au propre ?', h('form', {},
+    h('p', {}, 'Tes rentrées et tes charges gardent leur nom et repassent en attente. Leurs montants, leurs dates et ce qui était déjà marqué reçu ou payé sont effacés.'),
+    h('p', {}, 'Les lignes groupées, comme « A, B et C », sont séparées.'),
+    h('p', { class: 'soft' }, 'Ton budget, tes dépenses et ton épargne ne bougent pas.'),
+    btn('Tout remettre en attente', done(true), 'wide'), btn('Garder mes montants', done(false), 'plain wide')));
 }
 
 // ---------- Fenêtres ----------
@@ -236,18 +253,17 @@ function moveItem(t) {
     h('span', { class: `amount${income ? ' good' : ''}` }, `${income ? '+ ' : ''}${L.money(t.amount)}`)));
 }
 
+const nextText = (sub) => monthText(L.monthOf(sub.next));
 function dueText(sub) {
-  const n = L.daysUntil(sub.next, today());
-  if (n < 0) return `Prévu le ${dayText(sub.next)}, à confirmer`;
-  if (n === 0) return "Aujourd'hui";
-  if (n === 1) return 'Demain';
-  return `Le ${dayText(sub.next)}`;
+  const ym = L.monthOf(sub.next), now = L.monthOf(today());
+  return ym === now ? 'En attente' : ym < now ? `En attente depuis ${nextText(sub)}` : `En attente pour ${nextText(sub)}`;
 }
 function subItem(s) {
+  const usual = L.usualAmount(data, s);
   return h('li', { class: 'item row' },
     h('button', { type: 'button', class: 'plainly', 'aria-label': `Modifier ${s.name}`, onclick: () => editSub(s) },
       h('b', {}, s.name), h('div', { class: 'soft' }, dueText(s)),
-      h('div', { class: 'amount' }, `${L.money(s.amount)}${s.period === 'yearly' ? ' par an' : ''}`)),
+      h('div', { class: 'soft' }, usual ? `D'habitude ${L.money(usual)}${s.period === 'yearly' ? ' par an' : ''}` : 'Montant à noter')),
     btn(s.income ? 'Reçu' : 'Payé', () => settleSub(s), 'plain small'));
 }
 const subList = (subs) => h('ul', { class: 'list' }, subs.map(subItem));
@@ -381,10 +397,11 @@ const views = {
   subs() {
     const now = today(), s = L.chargesSummary(data, now), pays = L.incomesOf(data);
     const split = L.splitIncome(data, now), passed = L.settledMoves(data, now);
-    const nothing = !s.due.length && !s.later.length;
+    const nothing = !s.due.length && !s.later.length, missing = L.missingAmounts(data, L.chargesOf(data));
     return [
       header('Charges'),
-      !nothing && h('section', { class: 'hero' }, h('span', { class: 'soft' }, 'Encore à payer ce mois-ci'), h('strong', {}, L.money(s.toPay)),
+      !nothing && h('section', { class: 'hero' }, h('span', { class: 'soft' }, 'Encore à payer ce mois-ci'), h('strong', {}, s.toPay || !s.unknown ? L.money(s.toPay) : `${s.unknown} en attente`),
+        s.toPay > 0 && s.unknown > 0 && h('span', { class: 'soft' }, `Sans compter ${s.unknown} montant${s.unknown > 1 ? 's' : ''} à noter. `),
         s.paid > 0 && h('span', { class: 'soft' }, `${L.money(s.paid)} déjà payés`)),
 
       h('div', { class: 'row title' }, h('h2', {}, 'Ce que tu reçois'), pays.length > 0 && btn('Ajouter', () => editSub(null, true), 'plain small')),
@@ -392,10 +409,12 @@ const views = {
         : empty("Ta paie, et ce qu'on te verse chaque mois. Rien n'est compté avant que tu touches « Reçu ».", 'Ajouter ma paie', () => editSub(null, true)),
 
       split.received > 0 && h('h2', {}, 'Répartir ce que tu as reçu'),
-      split.received > 0 && h('ul', { class: 'list' }, line('Reçu', split.received), line('À garder pour les charges', split.charges),
+      split.received > 0 && missing > 0 && h('ul', { class: 'list' }, line('Reçu', split.received, 'total')),
+      split.received > 0 && missing > 0 && h('p', { class: 'soft under' }, `Il manque le montant de ${missing} charge${missing > 1 ? 's' : ''} pour calculer la répartition.`),
+      split.received > 0 && !missing && h('ul', { class: 'list' }, line('Reçu', split.received), line('À garder pour les charges', split.charges),
         data.daily > 0 && line('À virer pour ton quotidien', split.daily),
         line(split.left < 0 ? 'Il manque' : 'Disponible pour épargner', Math.abs(split.left), 'total')),
-      split.received > 0 && h('p', { class: 'soft under' }, 'Charges comptées en moyenne par mois, paiements annuels compris. Les virements restent à faire dans ta banque.'),
+      split.received > 0 && !missing && h('p', { class: 'soft under' }, 'Charges comptées en moyenne par mois, paiements annuels compris. Les virements restent à faire dans ta banque.'),
 
       h('div', { class: 'row title' }, h('h2', {}, 'Ce que tu paies'), !nothing && btn('Ajouter', () => editSub(), 'plain small')),
       nothing && empty('Loyer, factures, abonnements : ajoute ce qui revient. Tu confirmes chaque prélèvement quand il est passé.', 'Ajouter une charge', () => editSub()),
@@ -468,7 +487,7 @@ function editDaily() {
   const explain = () => {
     const cents = L.parseAmount(amount.value);
     effect.hidden = room !== null && !cents;
-    if (room === null) effect.textContent = "Tu ne sais pas quoi mettre ? Ajoute ta paie et tes charges dans l'onglet Charges : je te proposerai un montant.";
+    if (room === null) effect.textContent = "Tu ne sais pas quoi mettre ? Ajoute ta paie et tes charges, avec leurs montants, dans l'onglet Charges : je te proposerai un montant.";
     else if (cents) {
       const rest = room - cents;
       effect.textContent = rest < 0 ? `Avec ce budget, il manquerait environ ${L.shortMoney(-rest)} chaque mois.`
@@ -580,18 +599,18 @@ function editSub(s, income = !!s?.income) {
     title: s ? 'Modifier' : income ? "Nouvelle rentrée d'argent" : 'Nouvelle charge',
     fields: [
       { name: 'name', label: 'Nom', value: s?.name || (firstPay ? 'Paie' : '') },
-      { name: 'amount', label: 'Montant habituel en euros', type: 'amount', value: s ? L.amountInput(s.amount) : '' },
+      { name: 'amount', label: 'Montant habituel en euros', type: 'amount', value: s && L.usualAmount(data, s) ? L.amountInput(L.usualAmount(data, s)) : '',
+        hint: 'Facultatif. Tu notes le vrai montant à chaque validation.' },
       !income && { name: 'period', label: 'Fréquence', options: [['monthly', 'Tous les mois'], ['yearly', 'Tous les ans']], value: s?.period || 'monthly' },
-      { name: 'next', label: income ? 'Prochain versement attendu' : 'Prochain prélèvement', type: 'date', value: s?.next || today() },
+      { name: 'next', label: income ? 'Prochain mois où tu le reçois' : 'Prochain mois où tu le paies', type: 'month', value: L.monthOf(s?.next || today()) },
       !income && { name: 'category', label: 'Catégorie', options: categoryOptions, value: s?.category || 'Abonnements' },
     ].filter(Boolean),
     submit(v) {
-      const amount = L.parseAmount(v.amount);
+      const amount = v.amount ? L.parseAmount(v.amount) : 0;
       if (!v.name) return 'Donne un nom.';
-      if (!amount) return AMOUNT_ERROR;
-      if (!v.next) return 'Choisis une date.';
-      const day = s && s.next === v.next ? s.day : Number(v.next.slice(8));
-      const next = { name: v.name, amount, period: v.period || 'monthly', next: v.next, day, category: v.category || '' };
+      if (amount === null) return AMOUNT_ERROR;
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(v.next)) return 'Écris le mois comme 2028-06.';
+      const next = { name: v.name, amount, period: v.period || 'monthly', next: `${v.next}-01`, day: 1, category: v.category || '' };
       if (income) next.income = true;
       if (s) Object.assign(s, next); else data.subs.push({ id: newId(), ...next });
       commit('Enregistré');
@@ -603,22 +622,23 @@ function editSub(s, income = !!s?.income) {
 
 /** Rien ne passe tout seul : elle confirme, avec le vrai montant et la vraie date. */
 function settleSub(s) {
+  const usual = L.usualAmount(data, s);
   formSheet({
     title: s.income ? `${s.name} : reçu` : `${s.name} : payé`,
     fields: [
-      { name: 'amount', label: 'Montant réel en euros', type: 'amount', value: L.amountInput(s.amount) },
-      { name: 'date', label: 'Date', type: 'date', value: s.next < today() ? s.next : today() },
+      { name: 'amount', label: 'Montant réel en euros', type: 'amount', hint: usual ? `D'habitude ${L.money(usual)}` : undefined },
+      { name: 'date', label: s.income ? 'Reçu le' : 'Payé le', type: 'date', value: today() },
     ],
-    action: 'Confirmer',
+    action: 'Valider',
     submit(v) {
       const amount = L.parseAmount(v.amount);
       if (!amount) return AMOUNT_ERROR;
       if (!v.date) return 'Choisis une date.';
       if (v.date > today()) return FUTURE_ERROR;
       L.settle(data, s, { id: newId(), created: Date.now(), amount, date: v.date });
-      commit(`Confirmé. Prochaine fois le ${dayText(s.next)}.`);
+      commit(`Validé. Le prochain est en attente pour ${nextText(s)}.`);
     },
-    remove: () => { s.next = L.nextDue(s); commit(`Passé cette fois. Prochaine fois le ${dayText(s.next)}.`); },
+    remove: () => { s.next = L.nextDue(s); commit(`Passé cette fois. Le prochain est en attente pour ${nextText(s)}.`); },
     removeLabel: 'Sauter cette fois',
   });
 }

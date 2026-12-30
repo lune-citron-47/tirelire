@@ -1,6 +1,6 @@
 // Garde l'app (jamais tes données) pour qu'elle s'ouvre sans réseau.
 // Change VERSION à chaque mise à jour de l'app.
-const VERSION = 'tirelire-14';
+const VERSION = 'tirelire-15';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'card.js', 'dessin.js', 'vault.js', 'logic.js', 'manifest.webmanifest', 'titres.woff2', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
